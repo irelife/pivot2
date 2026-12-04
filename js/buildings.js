@@ -1168,7 +1168,11 @@ function onKeiyakuPeriodFromChange(){
   document.getElementById('ky-period-to').value = iso;
 }
 
-function printKeiyaku(){
+/* ★2026/11/27 画面の入力を1か所にまとめます。
+     印刷（printKeiyaku）と、Excel 出し（js/keiyakuxls.js）の
+     両方から、同じ中身を使えるようにするためです。
+     入力が足りなければ知らせて null を返します。中身は変えていません。 */
+function collectKeiyakuData(){
   const userName = document.getElementById('ky-user-name').value.trim();
   let userAddr = document.getElementById('ky-user-addr').value.trim();
   let bldAddrVal = document.getElementById('ky-bld-addr').value.trim();
@@ -1193,9 +1197,9 @@ function printKeiyaku(){
   }catch(e){}
   const periodFrom = document.getElementById('ky-period-from').value;
   const periodTo = document.getElementById('ky-period-to').value;
-  if(!userName){ alert('賃借人(乙)の氏名を入力してください(契約書本文の識別に使用)'); return; }
-  if(!periodFrom || !periodTo){ alert('賃貸借期間を入力してください'); return; }
-  generateKeiyakuPrint({
+  if(!userName){ alert('賃借人(乙)の氏名を入力してください(契約書本文の識別に使用)'); return null; }
+  if(!periodFrom || !periodTo){ alert('賃貸借期間を入力してください'); return null; }
+  return {
     bldName: document.getElementById('ky-bld-name').value,
     bldAddr: bldAddrVal,
     spotNo: document.getElementById('ky-spot-no').value,
@@ -1206,6 +1210,9 @@ function printKeiyaku(){
     periodFrom: periodFrom,
     periodTo: periodTo,
     contractDate: document.getElementById('ky-contract-date').value,
+    /* ★2026/11/17 支払日（27日／末日）と 支払い方法（口座振替／振込）。
+         古い画面にはこの欄が無いので、無ければ これまでどおり
+         「毎月27日」「口座振替」にします。 */
     /* ★2026/11/17 特約事項の追記。1行＝1項目。空の行は飛ばします。 */
     tokuyaku: (function(){
       var el = document.getElementById('ky-tokuyaku');
@@ -1214,9 +1221,6 @@ function printKeiyaku(){
         .map(function(x){ return x.trim(); })
         .filter(function(x){ return x; });
     })(),
-    /* ★2026/11/17 支払日（27日／末日）と 支払い方法（口座振替／振込）。
-         古い画面にはこの欄が無いので、無ければ これまでどおり
-         「毎月27日」「口座振替」にします。 */
     payDay: (function(){
       var el = document.getElementById('ky-pay-day');
       var v = el ? String(el.value || '').trim() : '';
@@ -1228,7 +1232,14 @@ function printKeiyaku(){
       return v || '口座振替';
     })(),
     company: getCompanyInfo()
-  });
+  };
+}
+try{ window.collectKeiyakuData = collectKeiyakuData; }catch(e){}
+
+function printKeiyaku(){
+  const data = collectKeiyakuData();
+  if(!data) return;
+  generateKeiyakuPrint(data);
 }
 
 function generateKeiyakuPrint(data){
@@ -1352,7 +1363,12 @@ function generateKeiyakuPrint(data){
             '<div class="sign-line"><span class="sign-label">　</span><span class="sign-val nodash">' + escapeHtml(cmpRepTitle) + '　' + escapeHtml(cmpRepName) + '</span></div>' +
             '<div class="sign-line"><span class="sign-label">登録番号</span><span class="sign-val">' + escapeHtml(cmpInvoice) + '</span></div>' +
             '<div class="party-label" style="margin-top:14px;">賃借人(乙)</div>' +
-            '<div class="sign-line"><span class="sign-label">住所</span><span class="sign-val">' + escapeHtml(data.bldAddr) + '</span></div>' +
+            /* ★2026/11/27 ここは data.bldAddr（＝駐車場の所在地）を出していました。
+                 乙の住所の欄に、物件の住所が入っていたということです。
+                 画面の「賃借人の住所」は集めてはいたのに、使われていませんでした。
+                 部屋番号つきの住所が自動で入るので、画面では気づけませんでした。
+                 Excel 出力（js/keiyakuxls.js）と、ここで食いちがっていたので直します。 */
+            '<div class="sign-line"><span class="sign-label">住所</span><span class="sign-val">' + escapeHtml(data.userAddr || '') + '</span></div>' +
             '<div class="sign-line"><span class="sign-label">氏名</span><span class="sign-val sign-name-otsu">&nbsp;<span class="inkan-mark">印</span></span></div>' +
           '</div>' +
         '</div>' +
