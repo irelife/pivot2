@@ -1061,7 +1061,65 @@ function showDocOverlay(html, title){
   document.body.appendChild(ov);
   document.body.style.overflow = 'hidden';
 }
+/* ★2026/12/7 パソコンで印刷すると、駐車場の契約書の下が切れていました。
+     書類を画面に重ねるとき（showDocOverlay）は、書類の中の「1枚に縮める」しかけ
+     （fitOnePage）が外れていたためです。特約を足すと A3 1枚に入らず、はみ出した所が
+     .sheet の overflow:hidden で切れていました。
+     ここで印刷の直前に、紙の幅で測って、入るまで少しずつ小さくします（最小 70%）。
+     70% でも入らないときは、切らずに 2枚目へ送ります（書類のしかけと同じ決まり）。 */
+function _docPageBox(cssText){
+  var SIZES = { A3:[297,420], A4:[210,297], B4:[257,364], B5:[182,257] };
+  var m = /@page\s*\{([^}]*)\}/i.exec(cssText || '');
+  if(!m) return null;
+  var body = m[1];
+  var sz = /size\s*:\s*(A3|A4|B4|B5)\s*(landscape|portrait)?/i.exec(body);
+  if(!sz) return null;
+  var wh = SIZES[sz[1].toUpperCase()].slice();
+  if(String(sz[2] || '').toLowerCase() === 'landscape') wh.reverse();
+  var mg = /margin\s*:\s*([\d.]+)mm(?:\s+([\d.]+)mm)?(?:\s+([\d.]+)mm)?(?:\s+([\d.]+)mm)?/i.exec(body);
+  var t = 0, r = 0, b = 0, l = 0;
+  if(mg){
+    t = +mg[1]; r = mg[2] != null ? +mg[2] : t; b = mg[3] != null ? +mg[3] : t; l = mg[4] != null ? +mg[4] : r;
+  }
+  return { w: wh[0] - l - r, h: wh[1] - t - b };
+}
+function _fitDocSheet(){
+  var c = document.getElementById('doc-ov-content');
+  var sh = c && c.querySelector('.sheet');
+  if(!sh) return null;
+  var css = Array.prototype.map.call(c.querySelectorAll('style'), function(x){ return x.textContent; }).join(' ');
+  var box = _docPageBox(css);
+  if(!box) return null;
+  // 紙と同じ幅の、見えない所に写しを置いて測ります
+  // （画面の幅や、重ねた画面の並べ方に左右されないように）
+  var lab = document.createElement('div');
+  lab.setAttribute('aria-hidden', 'true');
+  lab.style.cssText = 'position:absolute;left:-100000px;top:0;visibility:hidden;width:' + box.w + 'mm;';
+  lab.innerHTML = c.innerHTML;
+  document.body.appendChild(lab);
+  var probe = document.createElement('div');
+  probe.style.cssText = 'width:1mm;height:' + box.h + 'mm;';
+  lab.appendChild(probe);
+  // 紙の端ぴったりだと、プリンタによっては最後の行が欠けるので、少しだけ余白を残します
+  var have = Math.floor(probe.offsetHeight * 0.98);
+  var cp = lab.querySelector('.sheet');
+  var z = 1;
+  for(var i = 0; i < 20 && have && cp; i++){
+    if(cp.getBoundingClientRect().height <= have) break;
+    z = Math.round((z - 0.02) * 100) / 100;
+    if(z < 0.70){ z = 0.70; cp.style.zoom = z; break; }
+    cp.style.zoom = z;
+  }
+  var h = cp ? cp.getBoundingClientRect().height : 0;
+  lab.parentNode.removeChild(lab);
+  sh.style.zoom = z < 1 ? String(z) : '';
+  // 70% でも入らないときは、切らずに 2枚目へ
+  sh.style.overflow = (have && h > have) ? 'visible' : '';
+  return { zoom: z, height: Math.round(h), page: have };
+}
+try{ window._fitDocSheet = _fitDocSheet; window._docPageBox = _docPageBox; }catch(e){}
 function printDocOverlay(){
+  try{ _fitDocSheet(); }catch(e){}
   document.body.classList.add('doc-printing');
   const cleanup = function(){ document.body.classList.remove('doc-printing'); window.removeEventListener('afterprint', cleanup); };
   window.addEventListener('afterprint', cleanup);
