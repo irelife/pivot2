@@ -920,15 +920,30 @@ function itemsToText(items){
   rows.sort((a,b)=>b.y-a.y); // 上から下
   return rows.map(r=>{ r.parts.sort((a,b)=>a.x-b.x); return r.parts.map(p=>p.s).join(""); }).join("\n");
 }
+/* ★2026/12/15（ジゼル）宛名の読み取りを直しました。誤送信の本当の入口です。
+ *
+ *  【改良前】 3つ目の型が「様の直前の、空白をはさまない文字」だけを拾っていました。
+ *      「山田 太郎 様」   → 「太郎 様」（名字が落ちる）
+ *      「佐々木一郎 様」 → 「木一郎 様」（「々」が対象の文字に入っていない）
+ *      「奈々 様」       → 「」（読めない）
+ *    名字の落ちた「太郎」を、前は部分一致で探していたので、
+ *    「鈴木太郎」さんなど、下の名前が同じ・似ている別のオーナーに当たっていました。
+ *    12/15 の直し（PR #48）で部分一致は止まりましたが、今度は
+ *    「太郎」と登録の「山田太郎」がちがうので、空白入りの名前の人は
+ *    ほぼ全員が「宛名ちがい」で送れなくなるところでした。
+ *  【改良後】 名字と名前のあいだの空白を1つまで許します。
+ *    「々」「〆」も名前の文字として読みます（検査 tests/tmatch.cjs ❿）。 */
+const ATENA_CH = "\\u4E00-\\u9FFF\\u3005\\u3006\\u3040-\\u30FF";
+const ATENA_RE = new RegExp("([" + ATENA_CH + "]{1,10}(?:[\\s\\u3000]+[" + ATENA_CH + "]{1,10})?)[\\s\\u3000]*(御中|様)");
 function atenaOf(t){
-  for(const ln of t.split("\n")){
+  for(const ln of String(t||"").split("\n")){
     if(!/(御中|様)/.test(ln)) continue;
-    let m=ln.match(/((?:株式会社|合同会社|有限会社|合資会社)[^\s\u3000]{1,20})[\s\u3000]*(御中|様)/);
+    let m=ln.match(/((?:株式会社|合同会社|有限会社|合資会社)[^\s　]{1,20})[\s　]*(御中|様)/);
     if(m) return m[1]+" "+m[2];
-    m=ln.match(/([^\s\u3000]{1,20}?(?:株式会社|合同会社|有限会社|合資会社))[\s\u3000]*(御中|様)/);
+    m=ln.match(/([^\s　]{1,20}?(?:株式会社|合同会社|有限会社|合資会社))[\s　]*(御中|様)/);
     if(m) return m[1]+" "+m[2];
-    m=ln.match(/([\u4E00-\u9FFF\u3040-\u30FF]{2,8})[\s\u3000]*(御中|様)/);
-    if(m) return m[1]+" "+m[2];
+    m=ln.match(ATENA_RE);
+    if(m && m[1].replace(/[\s　]/g,"").length>=2) return m[1].replace(/[\s　]+/g," ")+" "+m[2];
   }
   return "";
 }
@@ -2239,7 +2254,7 @@ function activate(){
 try{ window.RENT_MATCH = {
   propKey: pvPropKey, norm: norm, buildIndex: pvBuildOwnerIndex,
   pick: pvPickOwner, atenaMismatch: pvAtenaMismatch, blockReason: pvBlockReason,
-  unmatchedNames: pvUnmatchedNames
+  unmatchedNames: pvUnmatchedNames, atenaOf: atenaOf
 }; }catch(e){}
 try{ window.RENT_CORE = {
   get owners(){ return owners; },
