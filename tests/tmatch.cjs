@@ -177,6 +177,50 @@ const ok=(n,c,x)=>{ if(c){P++;console.log('  ✅ '+n);} else {F++;console.log(' 
  ok('★★ 同じ名前は1回だけ', names.filter(n=>n==='みどり戸建').length === 1, names);
  ok('★ 物件名が無いときは、建物管理番号で出る', names.indexOf('12345') >= 0, names);
 
+ console.log('\n❿ ★★ 宛名の読み取り（名字が落ちない）');
+ /* 2026/12/15 ジゼル。空白入りの名前で名字が落ち、「太郎」だけになっていました。
+    前は部分一致で、下の名前が同じ別のオーナーに当たっていた入口です。 */
+ const rd = await pg.evaluate(()=>{
+   const A = window.RENT_MATCH.atenaOf;
+   return {
+     sp   : A('甲野 一郎 様'),
+     zen  : A('甲野　一郎　様'),
+     nosp : A('甲野一郎 様'),
+     noma : A('佐々野一郎 様'),
+     noma2: A('佐々野 一郎 様'),
+     two  : A('奈々 様'),
+     corp : A('株式会社かえで 御中'),
+     corp2: A('かえで株式会社 御中'),
+     lbl  : A('オーナー名：甲野 一郎 様'),
+     none : A('収支報告書'),
+     one  : A('甲 様')
+   };
+ });
+ ok('★★ 「甲野 一郎 様」を名字ごと読む', rd.sp === '甲野 一郎 様', rd);
+ ok('★★ 全角空白でも名字ごと読む', rd.zen === '甲野 一郎 様', rd);
+ ok('★ 空白なしはそのまま', rd.nosp === '甲野一郎 様', rd);
+ ok('★★ 「々」の入った名字が切れない', rd.noma === '佐々野一郎 様' && rd.noma2 === '佐々野 一郎 様', rd);
+ ok('★ 「奈々 様」も読める', rd.two === '奈々 様', rd);
+ ok('★ 会社名は今まで通り', rd.corp === '株式会社かえで 御中' && rd.corp2 === 'かえで株式会社 御中', rd);
+ ok('★ 見出しのコロンの後ろだけを読む', rd.lbl === '甲野 一郎 様', rd);
+ ok('★ 宛名が無ければ空', rd.none === '', rd);
+ ok('★ 1文字だけは宛名にしない', rd.one === '', rd);
+
+ const flow = await pg.evaluate(()=>{
+   const M = window.RENT_MATCH;
+   const owners = [
+     { name:'甲野一郎', atena:'甲野 一郎 様', properties:['さくら荘'] },
+     { name:'乙野一郎', atena:'乙野 一郎 様', properties:['かえで荘'] }
+   ];
+   const idx = M.buildIndex(owners);
+   const at = M.atenaOf('甲野 一郎 様');
+   const r = M.pick({ property:'さくら荘', atena: at }, idx);
+   return { who: r.owner ? r.owner.name : null, why: r.why,
+            mis: M.atenaMismatch(at, r.owner) };
+ });
+ ok('★★ 読んだ宛名で、本人に当たる', flow.who === '甲野一郎' && flow.why === 'atena', flow);
+ ok('★★ 本人なら「宛名ちがい」で止まらない', flow.mis === false, flow);
+
  console.log('\n❾ 画面のエラー');
  ok('★ エラーなし', errs.length === 0, errs);
 
