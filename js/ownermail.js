@@ -370,6 +370,20 @@ function pvPickOwner(g, idx){
   return { owner:null, why:'none' };
 }
 
+/* 「振り分け先なし」になった物件名を、重なりなく並べます。
+   件数だけでは、どれを直せばよいか分かりません。
+   この一覧が、そのままオーナー一覧の直し漏れの一覧になります。 */
+function pvUnmatchedNames(list){
+  var out = [];
+  (list || []).filter(function(d){ return d && d.unmatched; }).forEach(function(d){
+    (d.props || []).forEach(function(pp){
+      var nm = (pp && (pp.property || pp.bldNo)) || '';
+      if(nm && out.indexOf(nm) < 0) out.push(nm);
+    });
+  });
+  return out;
+}
+
 /* PDF の宛名と、振り分け先オーナーの宛名がちがわないか見ます。
    PDF に宛名が無いときは、くらべようがないので「ちがう」とはしません。 */
 function pvAtenaMismatch(pdfAtena, o){
@@ -1154,7 +1168,19 @@ function buildDetail(pages){
   const ngNo = detail.filter(d=>d.unmatched).length;
   const ngAt = detail.filter(d=>!d.unmatched && d.atenaMismatch).length;
   let ngMsg = "";
-  if(ngNo) ngMsg += ` <b style="color:#c0392b;">⚠ 振り分け先なし ${ngNo} 件</b>（オーナー一覧の物件名を直してください）`;
+  if(ngNo){
+    // ★ 件数だけでは、どれを直せばよいか分かりません。
+    //   「オーナー一覧の物件名を、この書き方に合わせる」ための一覧を出します。
+    const ngNames = pvUnmatchedNames(detail);
+    ngMsg += ` <b style="color:#c0392b;">⚠ 振り分け先なし ${ngNo} 件</b>`;
+    if(ngNames.length){
+      ngMsg += `<div style="margin-top:6px;padding:8px 10px;background:#fdecea;border:1px solid #e6b0aa;border-radius:6px;color:#922b21;">`+
+        `<b>明細PDFにある、この物件名に合うオーナーがいません（${ngNames.length}件）</b><br>`+
+        `<span style="font-weight:400;">オーナー一覧の「物件名」を、下の書き方に合わせてください。</span><br>`+
+        ngNames.map(n=>'・'+esc(n)).join('<br>')+
+      `</div>`;
+    }
+  }
   if(ngAt) ngMsg += ` <b style="color:#c0392b;">⚠ 宛名ちがい ${ngAt} 件</b>（PDFの宛名と登録の宛名が合いません）`;
   if(ngNo || ngAt) ngMsg += ` <span style="color:#c0392b;">この分は送信できません。</span>`;
   note.innerHTML=`取込 <b>${groups.length}</b> 物件 → <b>${detail.length}</b> オーナーに仕分け。`+
@@ -2212,7 +2238,8 @@ function activate(){
    中の動きは変えていません。画面を開かずに、物件名のゆれを試せます。 */
 try{ window.RENT_MATCH = {
   propKey: pvPropKey, norm: norm, buildIndex: pvBuildOwnerIndex,
-  pick: pvPickOwner, atenaMismatch: pvAtenaMismatch, blockReason: pvBlockReason
+  pick: pvPickOwner, atenaMismatch: pvAtenaMismatch, blockReason: pvBlockReason,
+  unmatchedNames: pvUnmatchedNames
 }; }catch(e){}
 try{ window.RENT_CORE = {
   get owners(){ return owners; },

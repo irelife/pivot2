@@ -164,7 +164,20 @@ const ok=(n,c,x)=>{ if(c){P++;console.log('  ✅ '+n);} else {F++;console.log(' 
  ok('★★ 宛名ちがいも、止める', !!blk.at && blk.at.indexOf('宛名') >= 0, blk);
  ok('★★ ふつうのときは、止めない', blk.okOne === '', blk);
 
- console.log('\n❽ 画面のエラー');
+ console.log('\n❽ ★★ 直すべき物件名の一覧が出る');
+ /* 件数だけでは、オーナー一覧のどれを直せばよいか分かりません。
+    「振り分け先なし」になった物件名を、重なりなく並べます。    */
+ const names = await pg.evaluate(()=>window.RENT_MATCH.unmatchedNames([
+   { unmatched:true,  props:[{property:'さくら戸建賃貸 西棟'},{property:'みどり戸建'}] },
+   { unmatched:false, props:[{property:'かえで荘'}] },
+   { unmatched:true,  props:[{property:'みどり戸建'},{bldNo:'12345'}] }
+ ]));
+ ok('★★ 振り分け先なしの物件名だけが並ぶ',
+    names.indexOf('さくら戸建賃貸 西棟') >= 0 && names.indexOf('かえで荘') < 0, names);
+ ok('★★ 同じ名前は1回だけ', names.filter(n=>n==='みどり戸建').length === 1, names);
+ ok('★ 物件名が無いときは、建物管理番号で出る', names.indexOf('12345') >= 0, names);
+
+ console.log('\n❾ 画面のエラー');
  ok('★ エラーなし', errs.length === 0, errs);
 
  await b.close();
