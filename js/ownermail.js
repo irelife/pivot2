@@ -280,6 +280,106 @@ function pnm3(s){
   while(prev !== t){ prev = t; t = t.replace(re, ""); }
   return t;
 }
+/* ======================================================================
+   ★2026/12/15 誤送信の直し（家賃明細 オーナー送信）
+
+   何が起きていたか
+     明細PDF の物件名   「笹沖戸建賃貸 西棟」
+     オーナー登録の物件名「笹沖戸建賃貸 西」（「棟」がない）
+     1文字ちがうだけで別物あつかいになり、
+     名前の似た「別のオーナー」へ振り分けられていました。
+     取り込むたびに行き先が変わり、宛先メールも本文の宛名も
+     そちらのオーナーになっていました。
+
+   直したところ（3つ）
+     ① くらべる前に、両方を同じ形にそろえる（下の pvPropKey）
+     ② 一致しないときは、似ている別オーナーに当てない。
+        「振り分け先なし（要確認）」で止める
+     ③ PDF の宛名と、振り分け先オーナーの宛名がちがうときは
+        送信ボタンを押せなくする
+
+   ★ ②がいちばん大事です。これまでは宛名の「部分一致」で
+     当てていたため、宛名が読めなかったとき（空のとき）に
+     いちばん先に見つかったオーナーへ当たっていました。
+     これが「取り込むたびに行き先が変わる」の正体です。
+   ====================================================================== */
+
+/* 物件名を「くらべるための形」にそろえます。
+     ・全角/半角をそろえる（NFKC）
+     ・空白（全角・半角）を取る
+     ・末尾の「（東）」「(A)」のようなカッコ書きを取る
+     ・末尾の「棟」「号棟」を取る（西棟→西 ／ Ａ棟→a ／ 1号棟→1）
+     ・大文字小文字をそろえる
+   「館」は、ほんとうに建物名の一部のことがある（〇〇会館 など）ので、
+   まだ取りません。実データで確かめてから足してください。          */
+function pvPropKey(s){
+  var t = String(s == null ? '' : s);
+  try{ t = t.normalize('NFKC'); }catch(e){}
+  t = t.replace(/[\s\u3000]/g, '');
+  t = t.replace(/[（(][東西南北A-Za-z0-9]{1,3}[）)]$/, '');
+  t = t.replace(/号?棟$/, '');
+  return t.toLowerCase();
+}
+
+/* オーナー一覧から「物件名 → オーナー」の索引を2つ作ります。
+     strict … そろえるだけ（棟は落とさない）
+     loose  … 棟まで落とす
+   同じキーを2人以上が名乗っていたら、あいまいなので null を入れます。
+   あいまいなまま送ると、誤送信になるからです。                    */
+function pvBuildOwnerIndex(list){
+  var byAtena = {}, strict = {}, loose = {};
+  (list || []).forEach(function(o){
+    if(!o) return;
+    var a = norm(o.atena), n = norm(o.name);
+    if(a && !(a in byAtena)) byAtena[a] = o;
+    if(n && !(n in byAtena)) byAtena[n] = o;
+    var plist = (o.properties && o.properties.length) ? o.properties : [o.property];
+    plist.forEach(function(pn){
+      if(!pn) return;
+      var k1 = pnm1(pn);
+      if(k1){ if(!(k1 in strict)) strict[k1] = o; else if(strict[k1] !== o) strict[k1] = null; }
+      var k2 = pvPropKey(pn);
+      if(k2){ if(!(k2 in loose)) loose[k2] = o; else if(loose[k2] !== o) loose[k2] = null; }
+    });
+  });
+  return { byAtena:byAtena, strict:strict, loose:loose };
+}
+
+/* 明細1かたまりの行き先を決めます。
+   返す why は、画面と検査のための理由です。
+     atena      … 宛名でぴたりと一致した
+     prop       … 物件名でぴたりと一致した
+     propLoose  … 「棟」などをそろえて一致した
+     ambiguous  … 同じ物件名を2人以上が名乗っている（決められない）
+     none       … 見つからない
+   ★ 部分一致・似ている度では、ぜったいに決めません。            */
+function pvPickOwner(g, idx){
+  var a = norm(g && g.atena);
+  if(a && idx.byAtena[a]) return { owner: idx.byAtena[a], why:'atena' };
+
+  var gp = (g && g.property) || '';
+  var k1 = pnm1(gp), k2 = pvPropKey(gp);
+  if(k1 && (k1 in idx.strict)){
+    if(idx.strict[k1]) return { owner: idx.strict[k1], why:'prop' };
+    return { owner:null, why:'ambiguous' };
+  }
+  if(k2 && (k2 in idx.loose)){
+    if(idx.loose[k2]) return { owner: idx.loose[k2], why:'propLoose' };
+    return { owner:null, why:'ambiguous' };
+  }
+  return { owner:null, why:'none' };
+}
+
+/* PDF の宛名と、振り分け先オーナーの宛名がちがわないか見ます。
+   PDF に宛名が無いときは、くらべようがないので「ちがう」とはしません。 */
+function pvAtenaMismatch(pdfAtena, o){
+  var a = norm(pdfAtena);
+  if(!a || !o) return false;
+  var cands = [o.atena, o.name].filter(Boolean).map(norm).filter(Boolean);
+  if(!cands.length) return false;
+  return cands.indexOf(a) < 0;
+}
+
 /* 物件一覧の中で、同じ「基本名」の建物が何件あるかを数えます */
 function pvBldNameCount(){
   var c2 = {}, c3 = {};
@@ -1005,35 +1105,33 @@ function buildDetail(pages){
     }
   }
   // オーナーへ紐付け(宛名 or 物件名)
-  const byName={}, byProp={}, byProp2={}, byProp3={};
-  const _bc = pvBldNameCount();
-  owners.forEach(o=>{ if(norm(o.atena))byName[norm(o.atena)]=o; if(norm(o.name)&&!byName[norm(o.name)])byName[norm(o.name)]=o;
-    const plist=(o.properties&&o.properties.length)?o.properties:[o.property];
-    plist.forEach(pn=>{
-      if(!pn) return;
-      if(norm(pn) && !byProp[norm(pn)]) byProp[norm(pn)]=o;          // これまでどおり
-      const k1=pnm1(pn); if(k1 && !byProp[k1]) byProp[k1]=o;         // 文字をそろえた形も入れる
-      const k2=pnm2(pn);
-      if(k2){ if(!(k2 in byProp2)) byProp2[k2]=o; else if(byProp2[k2]!==o) byProp2[k2]=null; }
-      const k3=pnm3(pn);
-      if(k3){ if(!(k3 in byProp3)) byProp3[k3]=o; else if(byProp3[k3]!==o) byProp3[k3]=null; }
-    }); });
+  // ★2026/12/15 ここを作り直しました。上の pvPickOwner を見てください。
+  //   ・部分一致で別オーナーに当てるのをやめました
+  //   ・物件名は「棟」などをそろえてから比べます
+  //   ・決められないときは「振り分け先なし（要確認）」で止めます
+  const _oidx = pvBuildOwnerIndex(owners);
   const map=new Map();
   let unmatched=[];
   for(const g of groups){
-    let o=byName[norm(g.atena)];
-    if(!o){ const k=norm(g.atena); for(const kk in byName){ if(kk&&(kk.includes(k)||k.includes(kk))){o=byName[kk];break;} } }
-    // 宛名で見つからなければ物件名で照合（①→②→③の順に当てます）
-    if(!o){
-      const gp=g.property;
-      o = byProp[norm(gp)] || byProp[pnm1(gp)] || null;
-      if(!o && _bc.c2[pnm2(gp)]===1) o = byProp2[pnm2(gp)] || null;
-      if(!o && _bc.c3[pnm3(gp)]===1) o = byProp3[pnm3(gp)] || null;
-    }
-    const key=o?o.name:("（未登録）"+g.atena);
-    if(!map.has(key)) map.set(key,{owner:o?o.name:g.atena, atena:(o&&o.atena)?o.atena:window.pvFixAtenaText(g.atena), email:o?o.email:"", props:[]});
-    map.get(key).props.push(g);
-    if(!o) unmatched.push(g.atena);
+    const pick = pvPickOwner(g, _oidx);
+    const o = pick.owner;
+    // 振り分け先なしは、宛名ごと（宛名が読めなければ物件ごと）にまとめます
+    const key = o ? o.name
+                  : ("（振り分け先なし）" + (norm(g.atena) || pvPropKey(g.property) || g.bldNo || ""));
+    if(!map.has(key)) map.set(key,{
+      owner: o ? o.name : (g.atena || g.property || "(宛名が読めません)"),
+      atena: (o&&o.atena) ? o.atena : window.pvFixAtenaText(g.atena),
+      email: o ? o.email : "",
+      unmatched: !o,                 // 振り分け先なし
+      why: pick.why,                 // なぜそうなったか（画面と検査で使います）
+      atenaMismatch: false,          // PDFの宛名と振り分け先の宛名がちがう
+      pdfAtena: g.atena || "",
+      props: []
+    });
+    const rec = map.get(key);
+    rec.props.push(g);
+    if(o && pvAtenaMismatch(g.atena, o)){ rec.atenaMismatch = true; rec.pdfAtena = g.atena || rec.pdfAtena; }
+    if(!o) unmatched.push(g.property || g.atena || g.bldNo || "");
   }
   detail=[...map.values()];
   // 取り込んだ月が前回保存分と違うなら、送信済み表示をリセット(別月の引き継ぎ防止)
@@ -1051,8 +1149,16 @@ function buildDetail(pages){
   let newcTotal=0; detail.forEach(d=>d.props.forEach(p=>{ newcTotal+=((p.newc||[]).length); }));
   let newcMsg="";
   if(newcTotal>0){ newcMsg=` <span style="color:#2c6e49;font-weight:800;">新規契約 ${newcTotal}件を検出。</span>`; }
+  // ★2026/12/15 「振り分け先なし」「宛名ちがい」を、はっきり数で出します。
+  //   まとめPDFを取り込んだあと、ここを見れば直し漏れが分かります。
+  const ngNo = detail.filter(d=>d.unmatched).length;
+  const ngAt = detail.filter(d=>!d.unmatched && d.atenaMismatch).length;
+  let ngMsg = "";
+  if(ngNo) ngMsg += ` <b style="color:#c0392b;">⚠ 振り分け先なし ${ngNo} 件</b>（オーナー一覧の物件名を直してください）`;
+  if(ngAt) ngMsg += ` <b style="color:#c0392b;">⚠ 宛名ちがい ${ngAt} 件</b>（PDFの宛名と登録の宛名が合いません）`;
+  if(ngNo || ngAt) ngMsg += ` <span style="color:#c0392b;">この分は送信できません。</span>`;
   note.innerHTML=`取込 <b>${groups.length}</b> 物件 → <b>${detail.length}</b> オーナーに仕分け。`+
-    (noMail?` <span style="color:var(--warn)">メール未登録 ${noMail} 件</span>（オーナー一覧で登録してください）`:` 全オーナーにメール登録あり。`)+newcMsg;
+    (noMail?` <span style="color:var(--warn)">メール未登録 ${noMail} 件</span>（オーナー一覧で登録してください）`:` 全オーナーにメール登録あり。`)+newcMsg+ngMsg;
   mergeYearIntoDetail();   // 年間収支表が既に取り込まれていれば、年間だけのオーナーも統合
 }
  
@@ -1359,12 +1465,21 @@ function renderPreview(){
     const pageList=d.props.flatMap(p=>p.pages).sort((a,b)=>a-b);
     const _sent=sentSet.has(i);
     const _itemClass=_isB?' sent-fail':(_sent?' sent':'');
-    const _statusBadge=_isB
-      ? '<span class="vac" style="color:#c0392b;font-weight:800;">⚠ 配信できませんでした</span>'
-      : (_sent?'<span class="vac" style="color:#2c6ea1;">✓ 送信済み</span>':'');
+    // ★2026/12/15 振り分け先なし／宛名ちがいは、赤く出して送信を止めます
+    const _blocked = !!(d.unmatched || d.atenaMismatch);
+    const _blockMsg = d.unmatched
+      ? (d.why==='ambiguous'
+          ? '⚠ 振り分け先が決められません（同じ物件名のオーナーが複数）'
+          : '⚠ 振り分け先なし（要確認）')
+      : (d.atenaMismatch ? '⚠ 宛名ちがい（要確認）' : '');
+    const _statusBadge=_blocked
+      ? `<span class="vac" style="color:#c0392b;font-weight:800;">${esc(_blockMsg)}</span>`
+      : (_isB
+        ? '<span class="vac" style="color:#c0392b;font-weight:800;">⚠ 配信できませんでした</span>'
+        : (_sent?'<span class="vac" style="color:#2c6ea1;">✓ 送信済み</span>':''));
     return `<div class="pv-item${_itemClass}" id="pvi-${i}">
       <div class="pv-head" onclick="RENT.togglePv(${i})">
-        <input type="checkbox" class="rent-check" value="${i}" onclick="event.stopPropagation();RENT.updateCheckCount()" ${d.email?'':'disabled title="メール未登録"'} style="width:18px;height:18px;cursor:pointer;flex-shrink:0;accent-color:var(--rt-accent);">
+        <input type="checkbox" class="rent-check" value="${i}" onclick="event.stopPropagation();RENT.updateCheckCount()" ${_blocked?`disabled title="${esc(_blockMsg)}"`:(d.email?'':'disabled title="メール未登録"')} style="width:18px;height:18px;cursor:pointer;flex-shrink:0;accent-color:var(--rt-accent);">
         <span class="nm">${esc(d.owner)}</span>
         ${cnt}
         <span class="spacer"></span>
@@ -1374,6 +1489,13 @@ function renderPreview(){
         <button onclick="event.stopPropagation();RENT.removeFromList(${i})" title="この一覧から外す" style="flex-shrink:0;margin-left:8px;width:26px;height:26px;border:1px solid #d9c9a8;background:#fff;color:#a14a3a;border-radius:6px;font-weight:800;cursor:pointer;line-height:1;">✕</button>
       </div>
       <div class="pv-body" id="pvb-${i}">
+        ${_blocked?`<div class="pv-meta" style="background:#fdecea;border:1px solid #e6b0aa;color:#922b21;font-weight:700;padding:8px 10px;border-radius:6px;margin-bottom:8px;">
+          ${esc(_blockMsg)}<br>
+          ${d.unmatched
+            ? `PDFの物件名「${esc((d.props[0]&&(d.props[0].property||d.props[0].bldNo))||'')}」に合うオーナーがいません。オーナー一覧の「物件名」を、明細PDFの書き方に合わせてください。`
+            : `PDFの宛名「${esc(d.pdfAtena||'')}」と、このオーナーの宛名「${esc(d.atena||d.owner||'')}」がちがいます。どちらが正しいか確かめてください。`}
+          <br>直るまで、このオーナーへは送信できません。
+        </div>`:''}
         <div class="pv-meta">${d.yearOnly
           ? `年間収支表のみ送付 <span class="attach" style="background:#f7efdc;color:#8a6d2f;">${esc(d.owner)}_年間収支表.pdf を添付予定</span>`
           : `対象物件: <b>${d.props.map(p=>esc(p.property||p.bldNo)).join(" / ")}</b>　|　PDF ${pageList.length}ページ分 <span class="attach">${esc(d.owner)}_明細.pdf を添付予定</span>${yearKeys.has(norm(d.owner))?` <span class="attach" style="background:#f7efdc;color:#8a6d2f;">年間収支表.pdf も添付</span>`:""}`} <span class="attach" style="background:#eef;color:#446;">送信元 infoirelife@gmail.com</span></div>
@@ -1384,8 +1506,8 @@ function renderPreview(){
         </div>
         <div class="pv-actions">
           <button class="btn btn-sm btn-acc" onclick="RENT.previewOwnerPdf(${i})">添付明細を確認</button>
-          <button class="btn btn-sm" onclick="RENT.sendOne(${i})" style="background:#2c4f38;color:#fff;border-color:#2c4f38;">このオーナーに送信</button>
-          <button class="btn btn-sm" onclick="RENT.draftOne(${i})">下書き作成</button>
+          <button class="btn btn-sm" onclick="RENT.sendOne(${i})" ${_blocked?`disabled title="${esc(_blockMsg)}"`:''} style="background:${_blocked?'#bbb':'#2c4f38'};color:#fff;border-color:${_blocked?'#bbb':'#2c4f38'};">このオーナーに送信</button>
+          <button class="btn btn-sm" onclick="RENT.draftOne(${i})" ${_blocked?`disabled title="${esc(_blockMsg)}"`:''}>下書き作成</button>
           <button class="btn btn-sm" onclick="RENT.downloadOwnerPdf(${i})">PDF書出し</button>
           <button class="btn btn-sm" onclick="RENT.copyBody(${i})">本文コピー</button>
           ${sentSet.has(i)?`<button class="btn btn-sm btn-warn" onclick="RENT.unsendOne(${i})">↩ 未送信へ戻す</button>`:''}
@@ -1569,9 +1691,29 @@ async function buildMailPayload(indexes, statusFn){
 }
  
 /* GAS経由: 選択オーナーのGmail下書きを作成 */
+/* ★2026/12/15 送る直前の、最後の関所。
+   画面のボタンを押せなくしていても、ここでもう一度止めます。
+   画面の作りが変わっても、誤送信だけは起きないようにするためです。 */
+function pvBlockReason(d){
+  if(!d) return "";
+  if(d.unmatched) return (d.why==='ambiguous')
+    ? "振り分け先が決められません（同じ物件名のオーナーが複数います）"
+    : "振り分け先なし（オーナー一覧の物件名を直してください）";
+  if(d.atenaMismatch) return "PDFの宛名（" + (d.pdfAtena||"") + "）と、送り先の宛名（" + (d.atena||d.owner||"") + "）がちがいます";
+  return "";
+}
+function pvBlockedIdx(idx){
+  return (idx||[]).filter(function(i){ return !!pvBlockReason(detail[i]); });
+}
+
 async function createDraftsForChecked(){
   const idx=checkedIndexes();
   if(!idx.length){ toast("オーナーを選択してください（チェックボックス）"); return; }
+  const _ng=pvBlockedIdx(idx);
+  if(_ng.length){
+    alert("次のぶんは送れません（要確認）:\n\n"+_ng.map(i=>"・"+detail[i].owner+"：" + pvBlockReason(detail[i])).join("\n"));
+    return;
+  }
   const noMail=idx.filter(i=>!(detail[i].email||"").trim());
   if(noMail.length){ toast("メール未登録のオーナーが含まれています。先に登録してください"); return; }
   const url=(typeof window.getCloudUrl==='function')?window.getCloudUrl():'';
@@ -1599,6 +1741,11 @@ async function createDraftsForChecked(){
 async function sendMailsForChecked(){
   const idx=checkedIndexes();
   if(!idx.length){ toast("オーナーを選択してください（チェックボックス）"); return; }
+  const _ng=pvBlockedIdx(idx);
+  if(_ng.length){
+    alert("次のぶんは送れません（要確認）:\n\n"+_ng.map(i=>"・"+detail[i].owner+"：" + pvBlockReason(detail[i])).join("\n"));
+    return;
+  }
   const noMail=idx.filter(i=>!(detail[i].email||"").trim());
   if(noMail.length){ toast("メール未登録のオーナーが含まれています。先に登録してください"); return; }
   const names=idx.map(i=>`・${detail[i].owner}（${detail[i].email}）`).join("\n");
@@ -1655,6 +1802,8 @@ function removeFromList(i){
   toast(`${name} を一覧から外しました`);
 }
 async function sendOne(i){
+  const _r=pvBlockReason(detail[i]);
+  if(_r){ alert("このオーナーへは送れません（要確認）:\n\n"+_r); return; }
   if(!(detail[i].email||"").trim()){ toast("メール未登録です"); return; }
   if(!confirm(`${detail[i].owner}（${detail[i].email}）に送信します。よろしいですか?\n※送信は取り消せません。`)) return;
   const url=(typeof window.getCloudUrl==='function')?window.getCloudUrl():'';
@@ -1684,6 +1833,8 @@ async function sendOne(i){
  
 /* 個別: 1オーナーだけ下書き作成 */
 async function draftOne(i){
+  const _r=pvBlockReason(detail[i]);
+  if(_r){ alert("このオーナーへは下書きを作れません（要確認）:\n\n"+_r); return; }
   if(!(detail[i].email||"").trim()){ toast("メール未登録です"); return; }
   const url=(typeof window.getCloudUrl==='function')?window.getCloudUrl():'';
   if(!url){ toast("クラウド(GAS)URLが未設定です"); return; }
@@ -2057,6 +2208,12 @@ function activate(){
  
  
 /* 取込モジュール(ownerimport.js)から中の owners を触れるようにする橋渡し */
+/* ★2026/12/15 検査から突き合わせを確かめられるようにします（読むだけ）。
+   中の動きは変えていません。画面を開かずに、物件名のゆれを試せます。 */
+try{ window.RENT_MATCH = {
+  propKey: pvPropKey, norm: norm, buildIndex: pvBuildOwnerIndex,
+  pick: pvPickOwner, atenaMismatch: pvAtenaMismatch, blockReason: pvBlockReason
+}; }catch(e){}
 try{ window.RENT_CORE = {
   get owners(){ return owners; },
   save: saveOwners, render: renderOwners, flash: flashSaved, toast: toast
