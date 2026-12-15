@@ -1,0 +1,16 @@
+<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><title>家賃明細 振り分けの検査台</title></head>
+<body>
+<!-- ownermail.js は読み込んだ瞬間に、この3組の入れ物をさがします。
+     画面は使いませんが、無いと途中で止まるので置いておきます。 -->
+<div id="drop"></div><input id="pdfInput" type="file">
+<div id="dropYear"></div><input id="pdfInputYear" type="file">
+<div id="dropPay"></div><input id="pdfInputPay" type="file">
+<div id="matchNote"></div>
+<script>
+  /* 本物のまわりの道具の、ふり */
+  window.insPrefix = function(){ return 'pivot2_'; };
+  window.pvFixAtenaText = function(x){ return String(x || ''); };
+  window.pbLoadAll = function(){ return {}; };
+</script>
+<script src="../js/ownermail.js"></script>
+</body></html>
