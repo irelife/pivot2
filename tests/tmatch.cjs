@@ -68,7 +68,8 @@ const ok=(n,c,x)=>{ if(c){P++;console.log('  ✅ '+n);} else {F++;console.log(' 
      keyWide  : M.propKey('さくら戸建賃貸　西'),      // 全角空白
      keyZen   : M.propKey('あおばＡ棟'),               // 全角Ａ＋棟
      keyGou   : M.propKey('みどり1号棟'),
-     keyKako  : M.propKey('かえで荘（東）'),
+     kakoE    : M.propKey('かえで荘（東）'),
+     kakoW    : M.propKey('かえで荘（西）'),
 
      tou      : pick('さくら戸建賃貸 西棟'),           // ★ 今回の事故そのもの
      wide     : pick('さくら戸建賃貸　西'),
@@ -86,7 +87,12 @@ const ok=(n,c,x)=>{ if(c){P++;console.log('  ✅ '+n);} else {F++;console.log(' 
  ok('★★ 全角の空白も、取れている', r.keyWide === r.keyPlain, { 全角:r.keyWide, 半角:r.keyPlain });
  ok('★★ 全角のＡと「棟」が、a になる', r.keyZen === 'あおばa', r.keyZen);
  ok('★★ 「1号棟」の「号棟」が取れる', r.keyGou === 'みどり1', r.keyGou);
- ok('★★ 末尾の「（東）」が取れる', r.keyKako === 'かえで荘', r.keyKako);
+ /* ★2026/12/15 実データ251件を見て決めました。
+      「Silvia（東）」「Silvia（西）」という別の建物が実在します。
+      カッコ書きを取ると、この2つが同じ形になり、見分けがつきません。
+      だから、カッコ書きは取りません。                              */
+ ok('★★ 末尾の「（東）」「（西）」は、取らない（別の建物だから）',
+    r.kakoE !== r.kakoW, { 東:r.kakoE, 西:r.kakoW });
 
  console.log('\n❸ ★★ 「棟」がちがっても、正しいオーナーに届く（今回の事故）');
  ok('★★ 「西棟」→ 甲野さん', r.tou.who === '甲野', r.tou);
